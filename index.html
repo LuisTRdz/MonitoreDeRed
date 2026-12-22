@@ -1,36 +1,169 @@
 <!DOCTYPE html>
 <html lang="es">
-
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" type="image/x-icon" href="Visuales/logo.ico">
-    <title>Dashboard Latencia y Problemas</title>
-    <link rel="stylesheet" href="Styles/styles.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Muestreo de Ubicación GPS</title>
+
+  <!-- Estilos de Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com" />
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { display: flex; flex-direction: column; height: 100dvh; background: #111; color: #fff; }
+
+    #panel {
+      padding: 12px 16px;
+      background: #1e1e24;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #333;
+      z-index: 1000;
+    }
+
+    .datos { font-size: 0.85rem; line-height: 1.4; }
+    .datos span { color: #4ade80; font-weight: 600; }
+    #estado { font-size: 0.8rem; color: #fbbf24; margin-top: 2px; }
+
+    button {
+      padding: 10px 16px;
+      border: none;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    #btnToggle { background: #2563eb; color: white; }
+    #btnToggle.activo { background: #dc2626; }
+    #btnLimpiar { background: #374151; color: #e5e7eb; }
+
+    #map { flex: 1; width: 100%; }
+  </style>
 </head>
-
 <body>
-    <button id="modo-toggle">🌙</button>
-    <h1>Dashboard Latencia y Problemas</h1>
 
-    <select id="selector-servidor" aria-label="Seleccionar servidor">
-        <option value="" disabled selected>Selecciona un servidor</option>
-    </select>
+  <div id="panel">
+    <div class="datos">
+      <div>Lat: <span id="lat">--</span> | Lng: <span id="lng">--</span></div>
+      <div>Precisión: <span id="acc">--</span> m | Muestras: <span id="count">0</span></div>
+      <div id="estado">Listo para iniciar</div>
+    </div>
+    <div>
+      <button id="btnToggle">Iniciar rastreo</button>
+      <button id="btnLimpiar">Limpiar ruta</button>
+    </div>
+  </div>
 
-    <div id="dashboard-container"></div>
+  <div id="map"></div>
 
-    <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Script de Leaflet -->
+  <script src="https://unpkg.com"></script>
 
-</body>
-<script>
-    const toggleBtn = document.getElementById('modo-toggle');
-    toggleBtn.addEventListener('click', () => {
-        document.body.classList.toggle('dark-mode');
-        toggleBtn.textContent = document.body.classList.contains('dark-mode')
-            ? '☀️'
-            : '🌙';
+  <script>
+    // 1. Inicializar mapa (vista inicial genérica)
+    const map = L.map('map').setView([23.7369, -99.1411], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    // Capas para marcador, círculo de precisión y línea de recorrido
+    let marcador = null;
+    let circuloPrecision = null;
+    const rutaCoords = [];
+    const lineaRuta = L.polyline([], { color: '#2563eb', weight: 4 }).addTo(map);
+
+    // Referencias DOM
+    const btnToggle = document.getElementById('btnToggle');
+    const btnLimpiar = document.getElementById('btnLimpiar');
+    const elLat = document.getElementById('lat');
+    const elLng = document.getElementById('lng');
+    const elAcc = document.getElementById('acc');
+    const elCount = document.getElementById('count');
+    const elEstado = document.getElementById('estado');
+
+    let watchId = null;
+    let muestras = 0;
+
+    // 2. Función cuando llega una nueva coordenada
+    function alRecibirPosicion(pos) {
+      const { latitude, longitude, accuracy } = pos.coords;
+      const punto = [latitude, longitude];
+      muestras++;
+
+      // Actualizar textos
+      elLat.textContent = latitude.toFixed(6);
+      elLng.textContent = longitude.toFixed(6);
+      elAcc.textContent = Math.round(accuracy);
+      elCount.textContent = muestras;
+      elEstado.textContent = 'Rastreando en vivo...';
+      elEstado.style.color = '#4ade80';
+
+      // Crear o mover marcador
+      if (!marcador) {
+        marcador = L.marker(punto).addTo(map).bindPopup('Ubicación actual');
+        circuloPrecision = L.circle(punto, { radius: accuracy, color: '#3b82f6', fillOpacity: 0.15 }).addTo(map);
+        map.setView(punto, 17);
+      } else {
+        marcador.setLatLng(punto);
+        circuloPrecision.setLatLng(punto).setRadius(accuracy);
+        map.panTo(punto);
+      }
+
+      // Agregar punto a la ruta
+      rutaCoords.push(punto);
+      lineaRuta.setLatLngs(rutaCoords);
+    }
+
+    // 3. Manejo de errores
+    function alFallar(err) {
+      elEstado.style.color = '#f87171';
+      if (err.code === 1) elEstado.textContent = 'Error: Permiso de ubicación denegado.';
+      else if (err.code === 2) elEstado.textContent = 'Error: Señal GPS no disponible.';
+      else if (err.code === 3) elEstado.textContent = 'Error: Tiempo de espera agotado.';
+      else elEstado.textContent = 'Error desconocido de ubicación.';
+    }
+
+    // 4. Botón Iniciar / Detener
+    btnToggle.addEventListener('click', () => {
+      if (!('geolocation' in navigator)) {
+        elEstado.textContent = 'Tu navegador no soporta geolocalización.';
+        return;
+      }
+
+      if (watchId === null) {
+        elEstado.textContent = 'Solicitando señal GPS...';
+        elEstado.style.color = '#fbbf24';
+
+        watchId = navigator.geolocation.watchPosition(alRecibirPosicion, alFallar, {
+          enableHighAccuracy: true, // Fuerza uso de chip GPS
+          maximumAge: 0,            // No usar ubicaciones en caché
+          timeout: 15000            // Esperar máximo 15s por lectura
+        });
+
+        btnToggle.textContent = 'Detener rastreo';
+        btnToggle.classList.add('activo');
+      } else {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+        btnToggle.textContent = 'Iniciar rastreo';
+        btnToggle.classList.remove('activo');
+        elEstado.textContent = 'Rastreo detenido';
+        elEstado.style.color = '#fbbf24';
+      }
     });
-</script>
-<script src="JavaScript/script.js"></script>
+
+    // 5. Limpiar recorrido
+    btnLimpiar.addEventListener('click', () => {
+      rutaCoords.length = 0;
+      lineaRuta.setLatLngs([]);
+      muestras = 0;
+      elCount.textContent = '0';
+    });
+  </script>
+</body>
 </html>
